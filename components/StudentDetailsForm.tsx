@@ -8,10 +8,10 @@
 
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { isOnline, checkActualConnectivity } from '@/lib/sync';
-import { verifyStudentOffline, db } from '@/lib/db';
-import { getTeacherSession } from '@/lib/auth';
+import React, { useState, useEffect, useMemo } from 'react';
+import { checkActualConnectivity } from '@/lib/sync';
+import { verifyStudentOffline, cacheStudents, db, type CachedStudent } from '@/lib/db';
+import { getTeacherSession, getTeacherMode, isLeadOrPMRole } from '@/lib/auth';
 
 export interface StudentDetails {
     studentFirstName: string;
@@ -50,6 +50,10 @@ export function StudentDetailsForm({ assessmentGrade, assessmentId, onSubmit }: 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [geolocation, setGeolocation] = useState<string | null>(null);
+    const [teacherModeActive, setTeacherModeActive] = useState(false);
+    const [teacherStudents, setTeacherStudents] = useState<CachedStudent[]>([]);
+    const [loadingStudents, setLoadingStudents] = useState(false);
+    const [studentSearch, setStudentSearch] = useState('');
 
     // Capture geolocation
     useEffect(() => {
@@ -59,6 +63,101 @@ export function StudentDetailsForm({ assessmentGrade, assessmentId, onSubmit }: 
                 () => console.log('Geo denied')
             );
         }
+    }, []);
+
+    // Initialize Teacher Mode & load accessible students (offline-first, then online refresh)
+    useEffect(() => {
+        let cancelled = false;
+
+        async function initTeacherMode() {
+            const enabled = getTeacherMode();
+            if (!enabled) {
+                setTeacherModeActive(false);
+                return;
+            }
+
+            const session = await getTeacherSession();
+            if (!session || isLeadOrPMRole(session.role)) {
+                setTeacherModeActive(false);
+                return;
+            }
+
+            if (cancelled) return;
+            setTeacherModeActive(true);
+            setLoadingStudents(true);
+
+            try {
+                // Collect offline + synced submitted student IDs for this assessment (and its language variants)
+                const offlineSubmittedIds = new Set<number>();
+                const offlineSubmittedUniqueIds = new Set<string>();
+                if (assessmentId) {
+                    const siblingIds = await getSiblingAssessmentIds(assessmentId);
+                    const [offlineSubs, syncedSubs] = await Promise.all([
+                        db.offlineSubmissions.where('formId').anyOf(siblingIds).toArray(),
+                        db.syncedSubmissions.where('assessmentId').anyOf(siblingIds).toArray()
+                    ]);
+                    offlineSubs.forEach((s) => {
+                        if (s.studentId) offlineSubmittedIds.add(s.studentId);
+                        if (s.uniqueId) offlineSubmittedUniqueIds.add(s.uniqueId.trim().toUpperCase());
+                    });
+                    syncedSubs.forEach((s) => {
+                        if (s.studentId) offlineSubmittedIds.add(s.studentId);
+                        if (s.uniqueId) offlineSubmittedUniqueIds.add(s.uniqueId.trim().toUpperCase());
+                    });
+                }
+
+                const filterUnsubmitted = (list: CachedStudent[], serverSubmittedIds?: Set<number>) =>
+                    list.filter((s) => {
+                        if (offlineSubmittedIds.has(s.student_id)) return false;
+                        if (s.unique_id && offlineSubmittedUniqueIds.has(s.unique_id.trim().toUpperCase())) return false;
+                        if (serverSubmittedIds && serverSubmittedIds.has(s.student_id)) return false;
+                        return true;
+                    });
+
+                // 1. Load cached students immediately for offline support
+                const cached = await db.cachedStudents.toArray();
+                const isPrivileged = ['M&E', 'Lead', 'Admin', 'Program Lead'].includes(session.role);
+                let accessibleCached = cached;
+                if (!isPrivileged) {
+                    const schools = await db.cachedSchools.toArray();
+                    const allowedSchoolIds = new Set(schools.map((s) => s.school_id));
+                    accessibleCached = cached.filter((s) => allowedSchoolIds.has(s.school_id));
+                }
+                const filteredCached = filterUnsubmitted(accessibleCached);
+                if (!cancelled && filteredCached.length > 0) {
+                    setTeacherStudents(filteredCached);
+                }
+
+                // 2. Refresh from server when online
+                const online = await checkActualConnectivity();
+                if (online && !cancelled) {
+                    const assessmentParam = assessmentId ? `&assessmentId=${encodeURIComponent(String(assessmentId))}` : '';
+                    const res = await fetch(
+                        `/api/students?teacherId=${encodeURIComponent(String(session.userId))}&role=${encodeURIComponent(session.role)}${assessmentParam}`
+                    );
+                    if (res.ok) {
+                        const data = await res.json();
+                        const list: CachedStudent[] = Array.isArray(data) ? data : (data.students || []);
+                        const serverSubmittedIds = new Set<number>(
+                            Array.isArray(data?.submittedStudentIds) ? data.submittedStudentIds : []
+                        );
+                        if (!cancelled && list.length > 0) {
+                            cacheStudents(list).catch(() => {});
+                            setTeacherStudents(filterUnsubmitted(list, serverSubmittedIds));
+                        }
+                    }
+                }
+            } catch (err) {
+                console.error('[TeacherMode] Error loading students:', err);
+            } finally {
+                if (!cancelled) setLoadingStudents(false);
+            }
+        }
+
+        initTeacherMode();
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     // Get all sibling assessment IDs (same group or same title+class) for duplicate checking
@@ -268,9 +367,257 @@ export function StudentDetailsForm({ assessmentGrade, assessmentId, onSubmit }: 
         }
     };
 
+    const filteredTeacherStudents = useMemo(() => {
+        const q = studentSearch.trim().toLowerCase();
+        if (!q) return teacherStudents;
+        return teacherStudents.filter((s) => {
+            const fullName = `${s.first_name} ${s.last_name}`.toLowerCase();
+            const uid = (s.unique_id || '').toLowerCase();
+            const school = (s.school_name || '').toLowerCase();
+            const grade = `class ${s.class_grade}`;
+            return fullName.includes(q) || uid.includes(q) || school.includes(q) || grade.includes(q);
+        });
+    }, [teacherStudents, studentSearch]);
+
+    const buildDetailsFromCached = async (student: CachedStudent): Promise<StudentDetails> => {
+        let hasSubmittedOffline = false;
+        if (assessmentId) {
+            const siblingIds = await getSiblingAssessmentIds(assessmentId);
+            hasSubmittedOffline = await checkOfflineDuplicate(
+                siblingIds,
+                student.student_id,
+                student.unique_id,
+                student.first_name,
+                student.last_name
+            );
+        }
+        return {
+            studentId: student.student_id,
+            uniqueId: student.unique_id,
+            studentFirstName: student.first_name,
+            studentLastName: student.last_name,
+            studentName: `${student.first_name} ${student.last_name}`,
+            classGrade: student.class_grade,
+            section: student.section,
+            schoolId: student.school_id,
+            schoolName: student.school_name,
+            udiseCode: student.udise_code,
+            intervention: (student.intervention as any) || 'Prototype',
+            gender: student.gender,
+            hasSubmitted: hasSubmittedOffline
+        };
+    };
+
+    const handleSelectTeacherStudent = async (uniqueId: string, cachedMatch?: CachedStudent) => {
+        const formattedId = uniqueId.trim().toUpperCase();
+        if (!formattedId) return;
+
+        setLoading(true);
+        setError(null);
+        setLookupResult(null);
+
+        const session = await getTeacherSession();
+        const online = await checkActualConnectivity();
+
+        const resolveOffline = async (fallbackErr?: string) => {
+            let student: CachedStudent | undefined = cachedMatch;
+            if (!student) {
+                student = await db.cachedStudents
+                    .where('unique_id')
+                    .equalsIgnoreCase(formattedId)
+                    .first();
+            }
+            if (!student) {
+                student = teacherStudents.find(
+                    (s) => (s.unique_id || '').trim().toUpperCase() === formattedId
+                );
+            }
+            if (!student) {
+                setError(fallbackErr || 'Student not found in offline cache. Sync Students while online first.');
+                return;
+            }
+            const hasAccess = await checkOfflineStudentAccess(student.school_id);
+            if (!hasAccess) {
+                setError('You do not have access to this student');
+                return;
+            }
+            const details = await buildDetailsFromCached(student);
+            setLookupResult(details);
+        };
+
+        if (!online) {
+            await resolveOffline();
+            setLoading(false);
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/students/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    studentId: formattedId,
+                    teacherMode: true,
+                    assessmentId,
+                    teacherId: session?.userId,
+                    role: session?.role
+                })
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                setLookupResult({
+                    ...data,
+                    uniqueId: data.uniqueId || formattedId
+                });
+            } else {
+                const err = await res.json().catch(() => ({}));
+                setError(err.error || 'Could not load student details');
+            }
+        } catch {
+            await resolveOffline('Network error and student not found in offline cache.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
     return (
         <div className="student-login-container">
             {!lookupResult ? (
+                teacherModeActive ? (
+                    <div className="login-form">
+                        <div className="form-section">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                                <div className="section-label" style={{ marginBottom: 0 }}>Select Student</div>
+                                <span
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        padding: '3px 10px',
+                                        borderRadius: '999px',
+                                        fontSize: '12px',
+                                        fontWeight: 700,
+                                        background: '#eef2ff',
+                                        color: 'var(--color-primary, #4c6ef5)',
+                                        border: '1px solid #c7d2fe'
+                                    }}
+                                >
+                                    <span className="material-symbols-rounded" style={{ fontSize: '14px' }}>supervisor_account</span>
+                                    Teacher Mode
+                                </span>
+                            </div>
+                            <p className="section-desc" style={{ marginBottom: '20px' }}>
+                                Search and select a student, or type a Student Unique ID directly (no student password required).
+                            </p>
+
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const q = studentSearch.trim();
+                                    if (!q) return;
+                                    const exactMatch = teacherStudents.find(
+                                        (s) => (s.unique_id || '').trim().toUpperCase() === q.toUpperCase()
+                                    );
+                                    if (exactMatch) {
+                                        handleSelectTeacherStudent(exactMatch.unique_id, exactMatch);
+                                    } else if (filteredTeacherStudents.length === 1) {
+                                        handleSelectTeacherStudent(
+                                            filteredTeacherStudents[0].unique_id,
+                                            filteredTeacherStudents[0]
+                                        );
+                                    } else {
+                                        handleSelectTeacherStudent(q);
+                                    }
+                                }}
+                                style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}
+                            >
+                                <input
+                                    type="text"
+                                    value={studentSearch}
+                                    onChange={(e) => setStudentSearch(e.target.value)}
+                                    className="text-input"
+                                    placeholder="Search by name, Student ID, class, or school..."
+                                    autoFocus
+                                />
+                                {studentSearch.trim() && (
+                                    <button
+                                        type="submit"
+                                        disabled={loading}
+                                        className="submit-button primary"
+                                        style={{ width: 'auto', padding: '0 16px', whiteSpace: 'nowrap', fontSize: '14px' }}
+                                        title="Lookup by Student ID"
+                                    >
+                                        {loading ? '...' : 'Lookup ID'}
+                                    </button>
+                                )}
+                            </form>
+
+                            {error && (
+                                <div className="error-message" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
+                                    <span className="material-symbols-rounded" style={{ color: 'var(--color-error)' }}>warning</span>
+                                    <span>{error}</span>
+                                </div>
+                            )}
+
+                            <div
+                                style={{
+                                    maxHeight: '300px',
+                                    overflowY: 'auto',
+                                    border: '1.5px solid var(--color-border)',
+                                    borderRadius: 'var(--radius-md)',
+                                    background: 'var(--color-bg)'
+                                }}
+                            >
+                                {loadingStudents && teacherStudents.length === 0 ? (
+                                    <div style={{ padding: '24px', textAlign: 'center', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
+                                        Loading students...
+                                    </div>
+                                ) : filteredTeacherStudents.length === 0 ? (
+                                    <div style={{ padding: '24px', textAlign: 'center', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
+                                        {teacherStudents.length === 0
+                                            ? 'No students cached yet. Sync Students while online, or type a Student Unique ID and click "Lookup ID".'
+                                            : 'No matching students found. If you know the exact ID, click "Lookup ID".'}
+                                    </div>
+                                ) : (
+                                    filteredTeacherStudents.slice(0, 100).map((s) => (
+                                        <button
+                                            key={s.student_id}
+                                            type="button"
+                                            disabled={loading}
+                                            onClick={() => handleSelectTeacherStudent(s.unique_id, s)}
+                                            style={{
+                                                width: '100%',
+                                                textAlign: 'left',
+                                                padding: '12px 14px',
+                                                background: 'white',
+                                                border: 'none',
+                                                borderBottom: '1px solid var(--color-border)',
+                                                cursor: loading ? 'wait' : 'pointer',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: '12px'
+                                            }}
+                                        >
+                                            <div style={{ minWidth: 0 }}>
+                                                <div style={{ fontWeight: 600, fontSize: '15px', color: 'var(--color-primary)' }}>
+                                                    {s.first_name} {s.last_name}
+                                                </div>
+                                                <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
+                                                    {s.unique_id} · Class {s.class_grade} ({s.section}) · {s.school_name}
+                                                </div>
+                                            </div>
+                                            <span className="material-symbols-rounded" style={{ fontSize: '18px', color: 'var(--color-text-secondary)', flexShrink: 0 }}>
+                                                chevron_right
+                                            </span>
+                                        </button>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                ) : (
                 <form onSubmit={handleLogin} className="login-form">
                     <div className="form-section">
                         <div className="section-label">Student Login</div>
@@ -331,6 +678,7 @@ export function StudentDetailsForm({ assessmentGrade, assessmentId, onSubmit }: 
                         </button>
                     </div>
                 </form>
+                )
             ) : (
                 (() => {
                     const isDropout = String(lookupResult.classGrade).toLowerCase().trim() === 'dropout' || String(lookupResult.classGrade).toLowerCase().trim() === 'd';
@@ -378,6 +726,10 @@ export function StudentDetailsForm({ assessmentGrade, assessmentId, onSubmit }: 
                                 <div className="detail-item">
                                     <label>Name</label>
                                     <div className="detail-value">{lookupResult.studentName}</div>
+                                </div>
+                                <div className="detail-item">
+                                    <label>Student ID</label>
+                                    <div className="detail-value">{lookupResult.uniqueId}</div>
                                 </div>
                                 <div className="detail-item">
                                     <label>Class & Section</label>
