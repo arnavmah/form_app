@@ -127,6 +127,7 @@ export default function HomePage() {
   const [teacherModePassword, setTeacherModePassword] = useState('');
   const [teacherModeError, setTeacherModeError] = useState<string | null>(null);
   const [verifyingTeacherMode, setVerifyingTeacherMode] = useState(false);
+  const [showTeacherModeWarning, setShowTeacherModeWarning] = useState(false);
   const [syncQueueExpanded, setSyncQueueExpanded] = useState(false);
 
   const isLeadOrPM = isLeadOrPMRole(teacherSession?.role);
@@ -376,6 +377,7 @@ export default function HomePage() {
         setTeacherModeState(true);
         setShowTeacherModeModal(false);
         setTeacherModePassword('');
+        setShowTeacherModeWarning(true);
       } else {
         setTeacherModeError('Incorrect password. Please enter your teacher login password.');
       }
@@ -1443,6 +1445,86 @@ export default function HomePage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Teacher Mode Warning Modal */}
+      {showTeacherModeWarning && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000
+          }}
+          onClick={() => setShowTeacherModeWarning(false)}
+        >
+          <div
+            style={{
+              background: 'var(--color-surface, #ffffff)',
+              borderRadius: '12px',
+              border: '1.5px solid #fcd34d',
+              padding: '24px',
+              width: '100%',
+              maxWidth: '420px',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
+              <span className="material-symbols-rounded" style={{ fontSize: '26px', color: '#d97706' }}>
+                warning
+              </span>
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#92400e' }}>
+                Teacher Mode Enabled
+              </h3>
+            </div>
+            <div
+              style={{
+                background: '#fef3c7',
+                border: '1px solid #fde68a',
+                borderRadius: '8px',
+                padding: '12px 14px',
+                marginBottom: '18px',
+                fontSize: '13.5px',
+                color: '#78350f',
+                lineHeight: 1.55
+              }}
+            >
+              <p style={{ margin: '0 0 8px', fontWeight: 600 }}>
+                Student password verification is now OFF.
+              </p>
+              <p style={{ margin: 0 }}>
+                Please ensure correct use and <strong>do not hand this device to a student</strong> while Teacher Mode is enabled.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setTeacherMode(false);
+                  setTeacherModeState(false);
+                  setShowTeacherModeWarning(false);
+                }}
+                className="nav-button secondary"
+                style={{ padding: '8px 14px', minHeight: '38px' }}
+              >
+                Turn Off Teacher Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTeacherModeWarning(false)}
+                className="submit-button primary"
+                style={{ padding: '8px 16px', minHeight: '38px', width: 'auto' }}
+              >
+                I Understand
+              </button>
+            </div>
           </div>
         </div>
       )}
