@@ -14,6 +14,7 @@ export async function GET(request: NextRequest) {
         const classGrade = searchParams.get('classGrade');
         const teacherId = searchParams.get('teacherId');
         const role = searchParams.get('role') || 'Teacher';
+        const assessmentId = searchParams.get('assessmentId');
 
         if (!teacherId) {
             return NextResponse.json({ error: 'teacherId is required' }, { status: 400 });
@@ -130,6 +131,31 @@ export async function GET(request: NextRequest) {
                     WHERE ts.teacher_id = ${parseInt(teacherId)}
                     ORDER BY s.school_id, s.class_grade, s.first_name, s.last_name
                 `;
+            }
+        }
+
+        if (assessmentId) {
+            const parsedAssessmentId = parseInt(assessmentId, 10);
+            if (!isNaN(parsedAssessmentId)) {
+                const submittedRows = await sql`
+                    SELECT DISTINCT student_id FROM submissions
+                    WHERE student_id IS NOT NULL
+                    AND assessment_id IN (
+                        SELECT a2.assessment_id FROM assessments a1
+                        JOIN assessments a2 ON (
+                            (a1.group_identifier IS NOT NULL AND TRIM(a1.group_identifier) != '' AND a2.group_identifier = a1.group_identifier)
+                            OR (
+                                (a1.group_identifier IS NULL OR TRIM(a1.group_identifier) = '')
+                                AND (a2.group_identifier IS NULL OR TRIM(a2.group_identifier) = '')
+                                AND LOWER(TRIM(a2.title)) = LOWER(TRIM(a1.title))
+                                AND a2.class_grade = a1.class_grade
+                            )
+                        )
+                        WHERE a1.assessment_id = ${parsedAssessmentId}
+                    )
+                `;
+                const submittedStudentIds = submittedRows.map((r: any) => r.student_id);
+                return NextResponse.json({ students, submittedStudentIds });
             }
         }
 

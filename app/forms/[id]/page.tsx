@@ -7,7 +7,7 @@
 
 'use client';
 
-import React, { useState, useEffect, use, Suspense } from 'react';
+import React, { useState, useEffect, use, useMemo, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormRenderer } from '@/components/FormRenderer';
 import { OfflineStatus } from '@/components/OfflineStatus';
@@ -23,7 +23,9 @@ function FormPageContent({ params }: PageProps) {
     const { id } = use(params);
     const router = useRouter();
     const searchParams = useSearchParams();
-    const selectedLanguage = searchParams ? (searchParams.get('lang') || 'English') : 'English';
+    const [selectedLanguage, setSelectedLanguage] = useState<string>(
+        () => searchParams?.get('lang') || 'English'
+    );
 
     const [rawFormData, setRawFormData] = useState<FormData | null>(null);
     const [formData, setFormData] = useState<FormData | null>(null);
@@ -35,6 +37,30 @@ function FormPageContent({ params }: PageProps) {
         id: string | number;
         isOffline: boolean;
     } | null>(null);
+    const [attemptKey, setAttemptKey] = useState(0);
+    const [showLanguagePicker, setShowLanguagePicker] = useState(false);
+
+    // Collect all available languages for this assessment
+    const availableLanguages = useMemo(() => {
+        const langs = new Set<string>();
+        langs.add(rawFormData?.language || 'English');
+        if (rawFormData?.languages) {
+            rawFormData.languages.forEach((l) => {
+                if (l) langs.add(l);
+            });
+        }
+        rawFormData?.sections.forEach((s) => {
+            if (s.translations) Object.keys(s.translations).forEach((l) => langs.add(l));
+            s.questions.forEach((q) => {
+                if (q.translations) Object.keys(q.translations).forEach((l) => langs.add(l));
+                q.options.forEach((o) => {
+                    if (o.translations) Object.keys(o.translations).forEach((l) => langs.add(l));
+                });
+            });
+        });
+        if (selectedLanguage) langs.add(selectedLanguage);
+        return Array.from(langs);
+    }, [rawFormData, selectedLanguage]);
 
     // Initialize sync listeners on mount
     useEffect(() => {
@@ -178,7 +204,19 @@ function FormPageContent({ params }: PageProps) {
 
     // Handle submitting another assessment
     const handleSubmitAnother = () => {
-        router.push('/');
+        setShowLanguagePicker(false);
+        setSubmissionResult(null);
+        setAttemptKey((prev) => prev + 1);
+    };
+
+    // Handle changing language mid-assessment without losing progress
+    const handleLanguageChange = (newLang: string) => {
+        setSelectedLanguage(newLang);
+        if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('lang', newLang);
+            window.history.replaceState(null, '', url.toString());
+        }
     };
 
     // Loading state
@@ -274,9 +312,75 @@ function FormPageContent({ params }: PageProps) {
                             </>
                         )}
 
-                        <button onClick={handleSubmitAnother} className="submit-button primary flex items-center justify-center gap-2">
-                            Submit Another Assessment
-                        </button>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%' }}>
+                            <button
+                                onClick={handleSubmitAnother}
+                                className="submit-button primary flex items-center justify-center gap-2"
+                                style={{ width: '100%' }}
+                            >
+                                <span className="material-symbols-rounded" style={{ fontSize: '18px' }}>replay</span>
+                                Start Same Assessment ({selectedLanguage})
+                            </button>
+
+                            <button
+                                onClick={() => setShowLanguagePicker((prev) => !prev)}
+                                disabled={availableLanguages.length <= 1}
+                                className="nav-button secondary flex items-center justify-center gap-2"
+                                style={{
+                                    width: '100%',
+                                    minHeight: '44px',
+                                    opacity: availableLanguages.length <= 1 ? 0.5 : 1,
+                                    cursor: availableLanguages.length <= 1 ? 'not-allowed' : 'pointer'
+                                }}
+                                title={availableLanguages.length <= 1 ? 'No other languages available for this assessment' : 'Choose a language and start the same assessment'}
+                            >
+                                <span className="material-symbols-rounded" style={{ fontSize: '18px' }}>translate</span>
+                                Change Language &amp; Start Same Assessment
+                            </button>
+
+                            {showLanguagePicker && availableLanguages.length > 1 && (
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        flexWrap: 'wrap',
+                                        gap: '8px',
+                                        justifyContent: 'center',
+                                        padding: '12px',
+                                        borderRadius: '8px',
+                                        background: 'var(--color-bg, #f8fafc)',
+                                        border: '1px solid var(--color-border, #e2e8f0)'
+                                    }}
+                                >
+                                    {availableLanguages.map((lang) => (
+                                        <button
+                                            key={lang}
+                                            onClick={() => {
+                                                handleLanguageChange(lang);
+                                                handleSubmitAnother();
+                                            }}
+                                            className={lang === selectedLanguage ? 'submit-button primary' : 'nav-button secondary'}
+                                            style={{
+                                                padding: '6px 14px',
+                                                fontSize: '13px',
+                                                borderRadius: '999px',
+                                                minHeight: '34px'
+                                            }}
+                                        >
+                                            {lang}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+
+                            <button
+                                onClick={() => router.push('/')}
+                                className="back-button flex items-center justify-center gap-2"
+                                style={{ width: '100%', minHeight: '44px' }}
+                            >
+                                <span className="material-symbols-rounded" style={{ fontSize: '18px' }}>home</span>
+                                Submit Other Assessment (Home)
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -292,9 +396,12 @@ function FormPageContent({ params }: PageProps) {
         <div className="page-container">
             <OfflineStatus />
             <FormRenderer
+                key={attemptKey}
                 formData={formData}
                 rawFormData={rawFormData!}
                 selectedLanguage={selectedLanguage}
+                availableLanguages={availableLanguages}
+                onLanguageChange={handleLanguageChange}
                 onComplete={handleComplete}
             />
         </div>

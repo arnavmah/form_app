@@ -217,7 +217,40 @@ export async function loginTeacher(credentials: LoginCredentials): Promise<Login
  * Logout teacher
  */
 export async function logoutTeacher(): Promise<void> {
+    setTeacherMode(false);
     await clearTeacherSession();
+}
+
+// ============ TEACHER MODE PERSISTENCE ============
+
+const TEACHER_MODE_KEY = 'teacherMode';
+
+/**
+ * Get whether Teacher Mode is enabled (persisted in localStorage for offline support)
+ */
+export function getTeacherMode(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+        return localStorage.getItem(TEACHER_MODE_KEY) === 'true';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Set Teacher Mode enabled state in localStorage
+ */
+export function setTeacherMode(enabled: boolean): void {
+    if (typeof window === 'undefined') return;
+    try {
+        if (enabled) {
+            localStorage.setItem(TEACHER_MODE_KEY, 'true');
+        } else {
+            localStorage.removeItem(TEACHER_MODE_KEY);
+        }
+    } catch {
+        // Ignore storage errors
+    }
 }
 
 // ============ PASSWORD VERIFICATION ============

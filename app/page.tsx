@@ -32,7 +32,7 @@ import {
   checkActualConnectivity,
   type SyncStatus
 } from '@/lib/sync';
-import { getTeacherSession, logoutTeacher, isLeadOrPMRole, type TeacherSession } from '@/lib/auth';
+import { getTeacherSession, logoutTeacher, isLeadOrPMRole, getTeacherMode, setTeacherMode, verifyStoredPassword, type TeacherSession } from '@/lib/auth';
 
 interface Assessment {
   assessment_id: number;
@@ -119,8 +119,15 @@ export default function HomePage() {
   const [selectedSubtype, setSelectedSubtype] = useState<string>('all');
   const [selectedPhase, setSelectedPhase] = useState<string>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(null);
+  const [teacherMode, setTeacherModeState] = useState(false);
+  const [showTeacherModeModal, setShowTeacherModeModal] = useState(false);
+  const [teacherModePassword, setTeacherModePassword] = useState('');
+  const [teacherModeError, setTeacherModeError] = useState<string | null>(null);
+  const [verifyingTeacherMode, setVerifyingTeacherMode] = useState(false);
+  const [showTeacherModeWarning, setShowTeacherModeWarning] = useState(false);
   const [syncQueueExpanded, setSyncQueueExpanded] = useState(false);
 
   const isLeadOrPM = isLeadOrPMRole(teacherSession?.role);
@@ -253,7 +260,8 @@ export default function HomePage() {
     async function loadData() {
       setLoading(true);
 
-      // Fetch teacher session immediately so UI updates right away
+      // Fetch teacher session and persisted Teacher Mode immediately so UI updates right away
+      setTeacherModeState(getTeacherMode());
       getTeacherSession().then(sess => setTeacherSession(sess)).catch(() => {});
 
       try {
@@ -342,6 +350,44 @@ export default function HomePage() {
   // Get cached form IDs for highlighting
   const cachedFormIds = new Set(cachedForms.map(f => f.formId));
 
+  const handleToggleTeacherMode = () => {
+    if (teacherMode) {
+      setTeacherMode(false);
+      setTeacherModeState(false);
+    } else {
+      setTeacherModePassword('');
+      setTeacherModeError(null);
+      setShowTeacherModeModal(true);
+    }
+  };
+
+  const handleVerifyTeacherMode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teacherModePassword) {
+      setTeacherModeError('Please enter your password.');
+      return;
+    }
+
+    setVerifyingTeacherMode(true);
+    setTeacherModeError(null);
+    try {
+      const isValid = await verifyStoredPassword(teacherModePassword);
+      if (isValid) {
+        setTeacherMode(true);
+        setTeacherModeState(true);
+        setShowTeacherModeModal(false);
+        setTeacherModePassword('');
+        setShowTeacherModeWarning(true);
+      } else {
+        setTeacherModeError('Incorrect password. Please enter your teacher login password.');
+      }
+    } catch {
+      setTeacherModeError('Unable to verify password. Please try again.');
+    } finally {
+      setVerifyingTeacherMode(false);
+    }
+  };
+
   // Derive available academic years from assessments and cached forms
   const availableYears = useMemo(() => {
     const yearsSet = new Set<string>();
@@ -429,7 +475,33 @@ export default function HomePage() {
     displayedAssessments = displayedAssessments.filter(a => getAssessmentYear(a) === selectedYear);
   }
 
-  const hasActiveFilters = selectedClass !== 'all' || selectedType !== 'all' || selectedSubtype !== 'all' || selectedPhase !== 'all' || selectedYear !== 'all';
+  // 6. Apply Search Query filter (client-side, works offline too)
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  if (normalizedQuery) {
+    displayedAssessments = displayedAssessments.filter(a => {
+      const title = a.title?.toLowerCase() || '';
+      const desc = a.description?.toLowerCase() || '';
+      const grade = `class ${a.class_grade}`;
+      const langs = (a.languages || (a.language ? [a.language] : [])).join(' ').toLowerCase();
+      return (
+        title.includes(normalizedQuery) ||
+        desc.includes(normalizedQuery) ||
+        grade.includes(normalizedQuery) ||
+        langs.includes(normalizedQuery)
+      );
+    });
+  }
+
+  const hasActiveFilters = searchQuery.trim() !== '' || selectedClass !== 'all' || selectedType !== 'all' || selectedSubtype !== 'all' || selectedPhase !== 'all' || selectedYear !== 'all';
+
+  const resetAllFilters = () => {
+    setSearchQuery('');
+    setSelectedClass('all');
+    setSelectedType('all');
+    setSelectedSubtype('all');
+    setSelectedPhase('all');
+    setSelectedYear('all');
+  };
 
   // Group assessments by class
   const groupedAssessments = displayedAssessments.reduce((groups, assessment) => {
@@ -677,10 +749,53 @@ export default function HomePage() {
                 <span className="material-symbols-rounded" style={{ fontSize: '16px' }}>group</span>
                 Student Directory
               </Link>
+              {!isLeadOrPM && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={teacherMode}
+                  onClick={handleToggleTeacherMode}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    marginTop: '8px',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${teacherMode ? 'var(--color-primary, #4c6ef5)' : 'var(--color-border)'}`,
+                    background: teacherMode ? '#eef2ff' : 'var(--color-bg)',
+                    color: teacherMode ? 'var(--color-primary, #4c6ef5)' : 'var(--color-text)',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                  title={teacherMode ? 'Turn off Teacher Mode' : 'Turn on Teacher Mode (requires password)'}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <span className="material-symbols-rounded" style={{ fontSize: '16px' }}>supervisor_account</span>
+                    Teacher Mode
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: teacherMode ? 'var(--color-primary, #4c6ef5)' : '#cbd5e1',
+                      color: teacherMode ? '#ffffff' : '#334155'
+                    }}
+                  >
+                    {teacherMode ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
               <button
                 onClick={async () => {
                   await logoutTeacher();
                   setTeacherSession(null);
+                  setTeacherModeState(false);
                 }}
                 className="logout-btn"
                 style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '8px' }}
@@ -789,10 +904,55 @@ export default function HomePage() {
                     <span className="material-symbols-rounded" style={{ fontSize: '16px' }}>group</span>
                     Student Directory
                   </Link>
+                  {!isLeadOrPM && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={teacherMode}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        handleToggleTeacherMode();
+                      }}
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        marginTop: '8px',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        border: `1.5px solid ${teacherMode ? 'var(--color-primary, #4c6ef5)' : 'var(--color-border)'}`,
+                        background: teacherMode ? '#eef2ff' : '#f8fafc',
+                        color: teacherMode ? 'var(--color-primary, #4c6ef5)' : '#1e293b',
+                        fontSize: '14px',
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <span className="material-symbols-rounded" style={{ fontSize: '18px' }}>supervisor_account</span>
+                        Teacher Mode
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: '999px',
+                          background: teacherMode ? 'var(--color-primary, #4c6ef5)' : '#cbd5e1',
+                          color: teacherMode ? '#ffffff' : '#334155'
+                        }}
+                      >
+                        {teacherMode ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     onClick={async () => {
                       await logoutTeacher();
                       setTeacherSession(null);
+                      setTeacherModeState(false);
                       setMobileMenuOpen(false);
                     }}
                     className="logout-btn"
@@ -839,6 +999,60 @@ export default function HomePage() {
             PiPulse Assessment Portal
           </h1>
         </header>
+
+        {/* Search Bar */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            background: 'var(--color-surface, #ffffff)',
+            border: '1.5px solid var(--color-border, #e2e8f0)',
+            borderRadius: 'var(--radius, 10px)',
+            padding: '8px 14px',
+            marginBottom: '12px'
+          }}
+        >
+          <span className="material-symbols-rounded" style={{ fontSize: '20px', color: 'var(--color-text-secondary, #64748b)' }}>
+            search
+          </span>
+          <input
+            type="text"
+            aria-label="Search assessments"
+            placeholder="Search assessments by title, description, class, or language..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{
+              flex: 1,
+              border: 'none',
+              outline: 'none',
+              background: 'transparent',
+              fontSize: '14px',
+              color: 'var(--color-text, #0f172a)',
+              minWidth: 0
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              title="Clear search"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'transparent',
+                border: 'none',
+                padding: '2px',
+                cursor: 'pointer',
+                color: 'var(--color-text-secondary, #64748b)'
+              }}
+            >
+              <span className="material-symbols-rounded" style={{ fontSize: '18px' }}>close</span>
+            </button>
+          )}
+        </div>
 
         {/* Top Filter Bar - Single Row */}
         <div className="top-filter-bar">
@@ -964,13 +1178,7 @@ export default function HomePage() {
               <button
                 type="button"
                 className="filter-reset-btn"
-                onClick={() => {
-                  setSelectedClass('all');
-                  setSelectedType('all');
-                  setSelectedSubtype('all');
-                  setSelectedPhase('all');
-                  setSelectedYear('all');
-                }}
+                onClick={resetAllFilters}
                 title="Reset all filters"
               >
                 <span className="material-symbols-rounded" style={{ fontSize: '15px' }}>close</span>
@@ -1123,26 +1331,20 @@ export default function HomePage() {
 
             {displayedAssessments.length === 0 && !loading && (
               <div className="empty-state">
-                {!online ? (
+                {!online && !hasActiveFilters ? (
                   <>
                     <p>No saved forms available offline.</p>
                     <p className="hint">Save forms while online to use them offline.</p>
                   </>
                 ) : (
                   <>
-                    <p>No assessments found matching the selected filters.</p>
+                    <p>No assessments found matching your search or filters.</p>
                     {hasActiveFilters && (
                       <div style={{ marginTop: '12px' }}>
                         <button
                           type="button"
                           className="filter-reset-btn"
-                          onClick={() => {
-                            setSelectedClass('all');
-                            setSelectedType('all');
-                            setSelectedSubtype('all');
-                            setSelectedPhase('all');
-                            setSelectedYear('all');
-                          }}
+                          onClick={resetAllFilters}
                         >
                           <span className="material-symbols-rounded" style={{ fontSize: '15px' }}>close</span>
                           Clear all filters
@@ -1156,6 +1358,176 @@ export default function HomePage() {
           </div>
         )}
       </main>
+      {/* Teacher Mode Password Modal */}
+      {showTeacherModeModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000
+          }}
+          onClick={() => setShowTeacherModeModal(false)}
+        >
+          <div
+            style={{
+              background: 'var(--color-surface, #ffffff)',
+              borderRadius: '12px',
+              border: '1px solid var(--color-border, #e2e8f0)',
+              padding: '24px',
+              width: '100%',
+              maxWidth: '380px',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+              <span className="material-symbols-rounded" style={{ fontSize: '22px', color: 'var(--color-primary, #4c6ef5)' }}>
+                supervisor_account
+              </span>
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: 'var(--color-text)' }}>
+                Enable Teacher Mode
+              </h3>
+            </div>
+            <p style={{ margin: '0 0 16px', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+              Enter your teacher password to enable Teacher Mode (works online and offline).
+            </p>
+            <form onSubmit={handleVerifyTeacherMode}>
+              <input
+                type="password"
+                autoFocus
+                placeholder="Enter your password"
+                value={teacherModePassword}
+                onChange={(e) => setTeacherModePassword(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1.5px solid var(--color-border, #cbd5e1)',
+                  fontSize: '14px',
+                  marginBottom: '12px',
+                  boxSizing: 'border-box'
+                }}
+              />
+              {teacherModeError && (
+                <div style={{
+                  fontSize: '13px',
+                  color: 'var(--color-error, #dc2626)',
+                  background: '#fee2e2',
+                  border: '1px solid #fecaca',
+                  borderRadius: '8px',
+                  padding: '8px 10px',
+                  marginBottom: '12px'
+                }}>
+                  {teacherModeError}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowTeacherModeModal(false)}
+                  className="nav-button secondary"
+                  style={{ padding: '8px 14px', minHeight: '38px' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingTeacherMode}
+                  className="submit-button primary"
+                  style={{ padding: '8px 16px', minHeight: '38px' }}
+                >
+                  {verifyingTeacherMode ? 'Verifying...' : 'Enable'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Teacher Mode Warning Modal */}
+      {showTeacherModeWarning && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000
+          }}
+          onClick={() => setShowTeacherModeWarning(false)}
+        >
+          <div
+            style={{
+              background: 'var(--color-surface, #ffffff)',
+              borderRadius: '12px',
+              border: '1.5px solid #fcd34d',
+              padding: '24px',
+              width: '100%',
+              maxWidth: '420px',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
+              <span className="material-symbols-rounded" style={{ fontSize: '26px', color: '#d97706' }}>
+                warning
+              </span>
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: '#92400e' }}>
+                Teacher Mode Enabled
+              </h3>
+            </div>
+            <div
+              style={{
+                background: '#fef3c7',
+                border: '1px solid #fde68a',
+                borderRadius: '8px',
+                padding: '12px 14px',
+                marginBottom: '18px',
+                fontSize: '13.5px',
+                color: '#78350f',
+                lineHeight: 1.55
+              }}
+            >
+              <p style={{ margin: '0 0 8px', fontWeight: 600 }}>
+                Student password verification is now OFF.
+              </p>
+              <p style={{ margin: 0 }}>
+                Please ensure correct use and <strong>do not hand this device to a student</strong> while Teacher Mode is enabled.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setTeacherMode(false);
+                  setTeacherModeState(false);
+                  setShowTeacherModeWarning(false);
+                }}
+                className="nav-button secondary"
+                style={{ padding: '8px 14px', minHeight: '38px' }}
+              >
+                Turn Off Teacher Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTeacherModeWarning(false)}
+                className="submit-button primary"
+                style={{ padding: '8px 16px', minHeight: '38px', width: 'auto' }}
+              >
+                I Understand
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

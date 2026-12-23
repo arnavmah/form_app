@@ -28,12 +28,14 @@ interface FormRendererProps {
     formData: FormData;
     rawFormData: FormData;
     selectedLanguage: string;
+    availableLanguages?: string[];
+    onLanguageChange?: (language: string) => void;
     onComplete: (submissionId: number | string) => void;
 }
 
 type Step = 'student-details' | 'sections' | 'confirm' | 'complete';
 
-export function FormRenderer({ formData, rawFormData, selectedLanguage, onComplete }: FormRendererProps) {
+export function FormRenderer({ formData, rawFormData, selectedLanguage, availableLanguages: availableLanguagesProp, onLanguageChange, onComplete }: FormRendererProps) {
     const router = useRouter();
     const [step, setStep] = useState<Step>('student-details');
     const [studentDetails, setStudentDetails] = useState<StudentDetails | null>(null);
@@ -63,6 +65,31 @@ export function FormRenderer({ formData, rawFormData, selectedLanguage, onComple
 
     const totalSections = formData.sections.length;
     const currentSection = formData.sections[currentSectionIndex];
+
+    // Collect all available languages for this assessment (prefer parent-provided list)
+    const availableLanguages = React.useMemo(() => {
+        if (availableLanguagesProp && availableLanguagesProp.length > 0) {
+            return availableLanguagesProp;
+        }
+        const langs = new Set<string>();
+        langs.add(rawFormData?.language || 'English');
+        if (rawFormData?.languages) {
+            rawFormData.languages.forEach((l) => {
+                if (l) langs.add(l);
+            });
+        }
+        rawFormData?.sections.forEach((s) => {
+            if (s.translations) Object.keys(s.translations).forEach((l) => langs.add(l));
+            s.questions.forEach((q) => {
+                if (q.translations) Object.keys(q.translations).forEach((l) => langs.add(l));
+                q.options.forEach((o) => {
+                    if (o.translations) Object.keys(o.translations).forEach((l) => langs.add(l));
+                });
+            });
+        });
+        if (selectedLanguage) langs.add(selectedLanguage);
+        return Array.from(langs);
+    }, [availableLanguagesProp, rawFormData, selectedLanguage]);
 
     // Handle student details submission
     const handleStudentDetailsSubmit = (details: StudentDetails) => {
@@ -443,6 +470,8 @@ export function FormRenderer({ formData, rawFormData, selectedLanguage, onComple
                 <FormHeader
                     formData={formData}
                     selectedLanguage={selectedLanguage}
+                    availableLanguages={availableLanguages}
+                    onLanguageChange={onLanguageChange}
                     isCached={isCached}
                     onSaveForOffline={handleSaveForOffline}
                 />
@@ -466,9 +495,9 @@ export function FormRenderer({ formData, rawFormData, selectedLanguage, onComple
 
         return (
             <div className="form-wrapper">
-                {/* Progress Bar */}
-                <div className="form-progress">
-                    <div className="progress-bar">
+                {/* Progress Bar & Language Switcher */}
+                <div className="form-progress" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    <div className="progress-bar" style={{ flex: 1, minWidth: '140px' }}>
                         <div
                             className="progress-fill"
                             style={{ width: `${((currentSectionIndex + 1) / totalSections) * 100}%` }}
@@ -477,6 +506,11 @@ export function FormRenderer({ formData, rawFormData, selectedLanguage, onComple
                     <span className="progress-text">
                         Section {currentSectionIndex + 1} of {totalSections}
                     </span>
+                    <LanguageSelector
+                        selectedLanguage={selectedLanguage}
+                        availableLanguages={availableLanguages}
+                        onLanguageChange={onLanguageChange}
+                    />
                 </div>
 
                 {/* Section Header */}
@@ -687,15 +721,98 @@ export function FormRenderer({ formData, rawFormData, selectedLanguage, onComple
     return null;
 }
 
+// Reusable Language Badge / Switcher
+function LanguageSelector({
+    selectedLanguage,
+    availableLanguages,
+    onLanguageChange
+}: {
+    selectedLanguage: string;
+    availableLanguages: string[];
+    onLanguageChange?: (language: string) => void;
+}) {
+    if (!selectedLanguage) return null;
+
+    if (availableLanguages.length > 1 && onLanguageChange) {
+        return (
+            <label
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '3px 10px',
+                    background: 'var(--color-primary, #667eea)',
+                    color: 'white',
+                    borderRadius: '12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    letterSpacing: '0.02em',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    cursor: 'pointer'
+                }}
+                title="Switch assessment language"
+            >
+                <span className="material-symbols-rounded" style={{ fontSize: '14px' }}>language</span>
+                <select
+                    aria-label="Assessment language"
+                    value={selectedLanguage}
+                    onChange={(e) => onLanguageChange(e.target.value)}
+                    style={{
+                        background: 'transparent',
+                        color: 'white',
+                        border: 'none',
+                        outline: 'none',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        paddingRight: '2px'
+                    }}
+                >
+                    {availableLanguages.map((lang) => (
+                        <option key={lang} value={lang} style={{ color: '#111827', background: 'white' }}>
+                            {lang}
+                        </option>
+                    ))}
+                </select>
+            </label>
+        );
+    }
+
+    return (
+        <span style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: '3px 10px',
+            background: 'var(--color-primary, #667eea)',
+            color: 'white',
+            borderRadius: '12px',
+            fontSize: '12px',
+            fontWeight: 600,
+            letterSpacing: '0.02em',
+            whiteSpace: 'nowrap',
+            flexShrink: 0
+        }}>
+            <span className="material-symbols-rounded" style={{ fontSize: '14px' }}>language</span>
+            {selectedLanguage}
+        </span>
+    );
+}
+
 // Form Header Component
 function FormHeader({
     formData,
     selectedLanguage,
+    availableLanguages,
+    onLanguageChange,
     isCached,
     onSaveForOffline
 }: {
     formData: FormData;
     selectedLanguage: string;
+    availableLanguages: string[];
+    onLanguageChange?: (language: string) => void;
     isCached: boolean;
     onSaveForOffline: () => void;
 }) {
@@ -715,25 +832,11 @@ function FormHeader({
                 </Link>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                     <h1 className="form-title" dir="auto">{formData.title}</h1>
-                    {selectedLanguage && (
-                        <span style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '3px 10px',
-                            background: 'var(--color-primary, #667eea)',
-                            color: 'white',
-                            borderRadius: '12px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            letterSpacing: '0.02em',
-                            whiteSpace: 'nowrap',
-                            flexShrink: 0
-                        }}>
-                            <span className="material-symbols-rounded" style={{ fontSize: '14px' }}>language</span>
-                            {selectedLanguage}
-                        </span>
-                    )}
+                    <LanguageSelector
+                        selectedLanguage={selectedLanguage}
+                        availableLanguages={availableLanguages}
+                        onLanguageChange={onLanguageChange}
+                    />
                 </div>
                 {formData.description && (
                     <p className="form-description" dir="auto">{formData.description}</p>

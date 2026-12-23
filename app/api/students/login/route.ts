@@ -9,25 +9,40 @@ import { formatUdise } from '@/lib/utils';
  */
 export async function POST(request: NextRequest) {
     try {
-        const { studentId, password, assessmentId, teacherId, role } = await request.json();
+        const { studentId, password, assessmentId, teacherId, role, teacherMode } = await request.json();
 
-        if (!studentId || !password) {
+        if (!studentId || (!teacherMode && !password)) {
             return NextResponse.json({ error: 'Student ID and Password are required' }, { status: 400 });
+        }
+
+        if (teacherMode && !teacherId) {
+            return NextResponse.json({ error: 'Teacher session is required for Teacher Mode' }, { status: 403 });
         }
 
         const formattedStudentId = String(studentId).trim().toUpperCase();
 
-        const students = await sql`
-            SELECT s.*, sc.school_name, sc.udise_code, sc.intervention 
-            FROM students s
-            LEFT JOIN schools sc ON s.school_id = sc.school_id
-            WHERE UPPER(TRIM(s.unique_id)) = ${formattedStudentId} 
-            AND s.password = ${password}
-            LIMIT 1
-        `;
+        const students = teacherMode
+            ? await sql`
+                SELECT s.*, sc.school_name, sc.udise_code, sc.intervention 
+                FROM students s
+                LEFT JOIN schools sc ON s.school_id = sc.school_id
+                WHERE UPPER(TRIM(s.unique_id)) = ${formattedStudentId}
+                LIMIT 1
+            `
+            : await sql`
+                SELECT s.*, sc.school_name, sc.udise_code, sc.intervention 
+                FROM students s
+                LEFT JOIN schools sc ON s.school_id = sc.school_id
+                WHERE UPPER(TRIM(s.unique_id)) = ${formattedStudentId} 
+                AND s.password = ${password}
+                LIMIT 1
+            `;
 
         if (students.length === 0) {
-            return NextResponse.json({ error: 'Invalid Student ID or Password' }, { status: 401 });
+            return NextResponse.json(
+                { error: teacherMode ? 'Student ID not found' : 'Invalid Student ID or Password' },
+                { status: teacherMode ? 404 : 401 }
+            );
         }
 
         const student = students[0];
